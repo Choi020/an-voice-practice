@@ -389,7 +389,7 @@
     var label = kind === 'ref' ? '원본' : '녹음';
     showBusy(label + ' 불러오는 중…');
     try {
-      await AN.resume();
+      await AN.audio.resume();
       var buffer = await AN.audio.decodeFile(file, function (p) {
         setBusyText(label + ' 불러오는 중… ' + Math.round(p * 100) + '%');
       });
@@ -467,7 +467,7 @@
   async function startRecording() {
     if (state.recording) return;
     try {
-      await AN.resume();
+      await AN.audio.resume();
       var started = await AN.audio.startRecording(
         function (level) {
           el['meter-fill'].style.width = Math.round(level * 100) + '%';
@@ -643,7 +643,7 @@
       return;
     }
     initPlayers();
-    await AN.resume();
+    await AN.audio.resume();
     stopAll(true);
     var token = ++state.playToken;
     state.playing = true;
@@ -1313,7 +1313,7 @@
     initPlayers();
     var id = which === 'ref' ? state.refId : state.takeId;
     if (!id) { toast(which === 'ref' ? '원본 클립이 없어요' : '내 녹음이 없어요'); return; }
-    await AN.resume();
+    await AN.audio.resume();
     stopAll(true);
     var token = ++state.playToken;
     state.playing = true;
