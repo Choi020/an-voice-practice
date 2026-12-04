@@ -502,31 +502,45 @@
       var result = await rec.stop();
       setRecordingUI(false);
       el['rec-stop'].disabled = false;
-      if (!result || !result.blob || !result.blob.size) {
+      if (!result || (!(result.blob && result.blob.size) && !result.wavBlob)) {
         toast('녹음된 소리가 없어요. 다시 시도해 주세요.');
         return;
       }
-      var ext = /mp4/.test(result.mime) ? 'm4a' : (/webm/.test(result.mime) ? 'webm' : (/ogg/.test(result.mime) ? 'ogg' : 'wav'));
-      var file = new File([result.blob], 'take.' + ext, { type: result.mime || 'audio/mp4' });
       showBusy('녹음 저장 중…');
-      var buffer;
-      try {
-        buffer = await AN.audio.decodeFile(file);
-      } catch (e) {
+      var srcBlob = result.blob, srcMime = result.mime || 'audio/mp4';
+      var buffer = null, usedWav = false;
+
+      if (srcBlob && srcBlob.size) {
+        var ext = /mp4/.test(srcMime) ? 'm4a' : (/webm/.test(srcMime) ? 'webm' : (/ogg/.test(srcMime) ? 'ogg' : 'wav'));
+        try {
+          buffer = await AN.audio.decodeFile(new File([srcBlob], 'take.' + ext, { type: srcMime }));
+        } catch (e) { buffer = null; }
+      }
+      // mp4/웹엠 결과를 디코딩하지 못했으면 같은 녹음의 WAV 백업으로
+      if (!buffer && result.wavBlob) {
+        srcBlob = result.wavBlob;
+        srcMime = 'audio/wav';
+        usedWav = true;
+        try {
+          buffer = await AN.audio.decodeFile(new File([srcBlob], 'take.wav', { type: 'audio/wav' }));
+        } catch (e) { buffer = null; }
+      }
+      if (!buffer) {
         hideBusy();
-        toast('녹음은 됐지만 분석을 못 했어요. 다른 방식으로 다시 시도해 주세요.', 4200);
+        toast('녹음은 됐지만 분석을 못 했어요. 파일로 올려서 시도해 주세요.', 4200);
         return;
       }
+      var file = new File([srcBlob], 'take.' + (/wav/.test(srcMime) ? 'wav' : 'm4a'), { type: srcMime });
       var clip = {
         id: AN.uid(),
         kind: 'take',
         name: nextTakeName(),
-        mime: result.mime,
+        mime: srcMime,
         blob: file,
         duration: buffer.duration,
         sampleRate: buffer.sampleRate,
         createdAt: Date.now(),
-        source: result.mode
+        source: usedWav ? 'wav' : result.mode
       };
       await AN.db.put(clip);
       state.buffers[clip.id] = buffer;

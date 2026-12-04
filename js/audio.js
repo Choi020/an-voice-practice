@@ -222,10 +222,10 @@
 
   /* ---------------- 녹음 ---------------- */
   var MIME_CANDIDATES = [
-    'audio/mp4;codecs=mp4a.40.2',
-    'audio/mp4',
     'audio/webm;codecs=opus',
     'audio/webm',
+    'audio/mp4;codecs=mp4a.40.2',
+    'audio/mp4',
     'audio/ogg;codecs=opus'
   ];
 
@@ -269,12 +269,28 @@
 
     var mime = pickMime();
     var mode = 'mediarecorder';
-    var mr = null, sp = null, silent = null, wavChunks = [], wavLength = 0;
+    var mr = null;
     var chunks = [];
+    var wavChunks = [];
+    var wavLength = 0;
     var stopped = false;
     var startedAt = Date.now();
     var stopResolvers = [];
     var stoppedPromise = new Promise(function (res) { stopResolvers.push(res); });
+
+    // 항상 WAV 백업으로도 동시에 받아 둡니다.
+    // (MediaRecorder가 빈 결과를 주거나, iOS에서 만든 mp4를 디코딩하지 못할 때 구제)
+    var sp = c.createScriptProcessor(4096, 1, 1);
+    var silentGain = c.createGain();
+    silentGain.gain.value = 0;
+    src.connect(sp);
+    sp.connect(silentGain);
+    silentGain.connect(c.destination);
+    sp.onaudioprocess = function (e) {
+      var d = new Float32Array(e.inputBuffer.getChannelData(0));
+      wavChunks.push(d);
+      wavLength += d.length;
+    };
 
     if (window.MediaRecorder) {
       try {
@@ -282,26 +298,15 @@
         mr.ondataavailable = function (e) {
           if (e.data && e.data.size > 0) chunks.push(e.data);
         };
-        mr.onerror = function () { /* stop 시 빈 결과면 WAV로 대체 확인 */ };
-        mr.start(200);
+        // Safari의 mp4 녹음은 조각(timeslice)을 합쳐도 재생이 안 되는 경우가 있어
+        // mp4일 때는 한 번에 받습니다.
+        if (/mp4/i.test(mr.mimeType || mime || '')) mr.start();
+        else mr.start(200);
       } catch (e) {
         mr = null;
       }
     }
-    if (!mr) {
-      mode = 'wav';
-      sp = c.createScriptProcessor(4096, 1, 1);
-      silent = c.createGain();
-      silent.gain.value = 0;
-      src.connect(sp);
-      sp.connect(silent);
-      silent.connect(c.destination);
-      sp.onaudioprocess = function (e) {
-        var d = new Float32Array(e.inputBuffer.getChannelData(0));
-        wavChunks.push(d);
-        wavLength += d.length;
-      };
-    }
+    if (!mr) mode = 'wav';
 
     // 레벨 미터 + 타이머
     var rafId = 0, tickId = 0;
@@ -326,8 +331,8 @@
     function cleanupStream() {
       try { src.disconnect(); } catch (e) {}
       try { analyser.disconnect(); } catch (e) {}
-      try { sp && sp.disconnect(); } catch (e) {}
-      try { silent && silent.disconnect(); } catch (e) {}
+      try { sp.disconnect(); } catch (e) {}
+      try { silentGain.disconnect(); } catch (e) {}
       if (stream && stream.getTracks) {
         stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
       }
@@ -335,11 +340,34 @@
       if (tickId) clearInterval(tickId);
     }
 
-    function finish(blob, actualMime) {
+    function buildWavBlob() {
+      if (!wavLength) return null;
+      try {
+        var c2 = getCtx();
+        var buf = c2.createBuffer(1, wavLength, c2.sampleRate);
+        var data = buf.getChannelData(0);
+        var off = 0;
+        for (var i = 0; i < wavChunks.length; i++) {
+          data.set(wavChunks[i], off);
+          off += wavChunks[i].length;
+        }
+        return toWav(buf);
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function finish(blob, actualMime, wavBlob) {
       cleanupStream();
       stopped = true;
       var duration = (Date.now() - startedAt) / 1000;
-      var result = { blob: blob, mime: actualMime || blob.type || 'audio/wav', duration: duration, mode: mode };
+      var result = {
+        blob: blob,
+        mime: actualMime || (blob && blob.type) || 'audio/wav',
+        duration: duration,
+        mode: mode,
+        wavBlob: wavBlob || null
+      };
       stopResolvers.forEach(function (r) { r(result); });
       stopResolvers = [];
     }
@@ -347,38 +375,41 @@
     function stop() {
       if (stopped) return stoppedPromise;
       stopped = true;
+
       if (mr && mr.state !== 'inactive') {
         return new Promise(function (resolve) {
           mr.addEventListener('stop', function onStop() {
             mr.removeEventListener('stop', onStop);
             var type = mr.mimeType || mime || 'audio/mp4';
+            var wav = buildWavBlob();
             if (chunks.length) {
-              var blob = new Blob(chunks, { type: type });
-              finish(blob, type);
+              finish(new Blob(chunks, { type: type }), type, wav);
+            } else if (wav) {
+              mode = 'wav';
+              finish(wav, 'audio/wav', null);
             } else {
-              // 결과가 없으면 WAV 캡처로 대체 시도 불가 → 에러 대신 빈 결과
-              finish(new Blob([], { type: type }), type);
+              finish(new Blob([], { type: type }), type, null);
             }
             resolve();
           }, { once: true });
-          try { mr.stop(); } catch (e) { finish(new Blob([], { type: 'audio/mp4' }), 'audio/mp4'); resolve(); }
+          try {
+            mr.stop();
+          } catch (e) {
+            var w = buildWavBlob();
+            if (w) { mode = 'wav'; finish(w, 'audio/wav', null); }
+            else finish(new Blob([], { type: 'audio/mp4' }), 'audio/mp4', null);
+            resolve();
+          }
         }).then(function () { return stoppedPromise; });
       }
-      if (mode === 'wav' && sp) {
-        var total = wavLength;
-        var c2 = getCtx();
-        var buf = c2.createBuffer(1, Math.max(1, total), c2.sampleRate);
-        var data = buf.getChannelData(0);
-        var off = 0;
-        for (var i = 0; i < wavChunks.length; i++) {
-          data.set(wavChunks[i], off);
-          off += wavChunks[i].length;
-        }
-        var wav = toWav(buf);
-        finish(wav, 'audio/wav');
+
+      var wavOnly = buildWavBlob();
+      if (wavOnly) {
+        mode = 'wav';
+        finish(wavOnly, 'audio/wav', null);
         return stoppedPromise;
       }
-      finish(new Blob([], { type: 'audio/mp4' }), 'audio/mp4');
+      finish(new Blob([], { type: 'audio/wav' }), 'audio/wav', null);
       return stoppedPromise;
     }
 
