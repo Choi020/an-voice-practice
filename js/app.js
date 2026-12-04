@@ -111,7 +111,7 @@
   var el = {};
   function cacheDom() {
     [
-      'ref-drop', 'ref-current', 'ref-name', 'ref-dur', 'ref-list', 'ref-list-block', 'ref-count',
+      'ref-drop', 'ref-current', 'ref-name', 'ref-dur', 'ref-list', 'ref-list-block', 'ref-count', 'ref-delete',
       'take-current', 'take-name', 'take-dur', 'take-list', 'take-list-block', 'take-count', 'take-delete',
       'rec-btn', 'rec-stop', 'rec-timer', 'rec-hint', 'meter-fill',
       'go-analyze', 'analyze-empty', 'analyze-body',
@@ -232,7 +232,7 @@
     }
 
     var list = state.refs;
-    el['ref-list-block'].hidden = list.length < 1;
+    el['ref-list-block'].hidden = list.length < 2;
     el['ref-count'].textContent = list.length;
     el['ref-list'].textContent = '';
     list.forEach(function (c) {
@@ -277,7 +277,7 @@
       el['take-current'].hidden = true;
     }
 
-    el['take-list-block'].hidden = state.takes.length < 1;
+    el['take-list-block'].hidden = state.takes.length < 2;
     el['take-count'].textContent = state.takes.length;
     el['take-list'].textContent = '';
     state.takes.forEach(function (c) {
@@ -388,13 +388,42 @@
     if (!file) return;
     var label = kind === 'ref' ? '원본' : '녹음';
     showBusy(label + ' 불러오는 중…');
+
+    var buffer = null;
     try {
       await AN.audio.resume();
-      var buffer = await AN.audio.decodeFile(file, function (p) {
+      buffer = await AN.audio.decodeFile(file, function (p) {
         setBusyText(label + ' 불러오는 중… ' + Math.round(p * 100) + '%');
       });
-      if (!buffer || !buffer.duration) throw new Error('소리를 읽지 못했어요');
+    } catch (e) {
+      buffer = null;
+    }
 
+    // mp4/mov처럼 바로 디코딩이 안 되는 파일: 사용자가 한 번 눌러 주면 재생하며 소리를 캡처
+    if (!buffer) {
+      var retry = false;
+      try {
+        retry = window.confirm('이 파일의 소리를 바로 읽지 못했어요.\n재생하면서 소리를 캡처해 볼까요? (소리는 나지 않아요)');
+      } catch (e) {}
+      if (retry) {
+        setBusyText('소리를 캡처하는 중…');
+        try {
+          buffer = await AN.audio.captureFromMediaElement(file, function (p) {
+            setBusyText('소리를 캡처하는 중… ' + Math.round(p * 100) + '%');
+          });
+        } catch (e) {
+          buffer = null;
+        }
+      }
+    }
+
+    if (!buffer || !buffer.duration) {
+      hideBusy();
+      toast('이 파일의 소리를 읽지 못했어요. 다른 파일로 시도해 주세요.', 4000);
+      return;
+    }
+
+    try {
       var baseName = (file.name || label).replace(/\.[^.]+$/, '').slice(0, 40) || label;
       var name = baseName;
       if (kind === 'take') {
@@ -429,12 +458,11 @@
       renderTakes();
       onPairChanged();
       hideBusy();
-      toast(kind === 'ref' ? '원본을 저장했어요' : '녹음을 저장했어요');
+      toast(kind === 'ref' ? '원본을 저장했어요 (' + AN.fmtTime(clip.duration) + ')' : '녹음을 저장했어요 (' + AN.fmtTime(clip.duration) + ')');
       warmUrls();
-      if (kind === 'ref' && state.takeId) setTimeout(function () { if (state.tab !== 'analyze') toast('이제 내 녹음과 비교해 볼 수 있어요'); }, 1400);
     } catch (e) {
       hideBusy();
-      toast('이 파일의 소리를 읽지 못했어요. 다른 파일로 시도해 주세요.', 4000);
+      toast('파일을 저장하지 못했어요. 다시 시도해 주세요.', 3800);
       if (window.console) console.error(e);
     }
   }
@@ -1190,7 +1218,10 @@
       playSingle(which);
     });
 
-    // 삭제 (현재 테이크)
+    // 삭제 (현재 원본 / 테이크)
+    el['ref-delete'].addEventListener('click', function () {
+      if (state.refId) removeClip(state.refId);
+    });
     el['take-delete'].addEventListener('click', function () {
       if (state.takeId) removeClip(state.takeId);
     });
@@ -1222,7 +1253,7 @@
         lsSet(LS.speed, v);
         $$('[data-speed]').forEach(function (x) { x.classList.toggle('on', x === b); });
         if (players) { applyRate(players.ref); applyRate(players.take); }
-        toast(v === 1 ? '1.0배 속도' : v + '배 속도 · 음높이는 그대로예요', 1400);
+        toast(v === 1 ? '1.0배 속도' : v + '배 속도로 들어요', 1400);
       });
     });
 
